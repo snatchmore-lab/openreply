@@ -481,10 +481,15 @@ export function preReplyRule(
     const afterArea = askedArea.some((t) => sameWords(lastAi, t));
     const afterItems = askedItems ? sameWords(lastAi, askedItems) : false;
     if ((afterArea || afterItems) && mentionsPlace(question, knowledgeBase)) {
+      const inboundBefore = earlier.filter((m) => m.direction === "IN").map((m) => m.text);
+      // Photos already came, and now the area: the owner has what he asks
+      // for first (林靖程, 11/18), so the thread is his. No second photo request.
+      if (inboundBefore.some((t) => isMediaPlaceholder(t))) {
+        return { kind: "result", result: handoffResult("rule:area-after-photo") };
+      }
       // A price question about a style ("這種的大概多少錢"), not renovation
       // work: once the area is known the answer is [固定回覆:線上報價], not a
       // photo request (owner's call for Irina Cai, 11/08).
-      const inboundBefore = earlier.filter((m) => m.direction === "IN").map((m) => m.text);
       if (afterArea && fixedAll.get("線上報價") && isStylePriceThread(inboundBefore)) {
         return { kind: "result", result: fixedReplyResult("線上報價", "rule:style-quote") };
       }
@@ -503,6 +508,17 @@ export function preReplyRule(
     return { kind: "result", result: BOOKING_ITEMS_RESULT };
   }
   return null;
+}
+
+/** Not an answer: a rule decided the owner takes this one. */
+function handoffResult(model: string): FaqAi {
+  return {
+    ok: true,
+    result: { answer: "", confident: false, crisis: false, images: [], fixedReply: "", extraLine: "" },
+    cached: false,
+    model,
+    usage: null,
+  };
 }
 
 const BOOKING_ITEMS_RESULT: FaqAi = {
@@ -538,12 +554,13 @@ function isBookingThread(earlier: { direction: string; text: string }[], knowled
 
 /** "拆浴缸改淋浴", "整間翻新": names the work to be done. */
 function namesWork(text: string): boolean {
-  return /拉門|淋浴|玻璃|隔屏|浴缸|乾濕|浴櫃|臉盆|馬桶|鏡櫃|龍頭|設備|翻新|整修|整間|磁磚|防水|漏水|天花板|門檻|浴室門|全部/.test(text);
+  return /拉門|淋浴|玻璃|隔屏|浴缸|乾濕|浴櫃|臉盆|馬桶|鏡櫃|龍頭|設備|翻新|翻修|整修|整間|磁磚|防水|漏水|天花板|門檻|浴室門|全部/.test(text);
 }
 
 /** A question in the same message: leave it to the model so the question gets answered too. */
 function asksSomething(text: string): boolean {
-  return /[?？]|嗎|多少|價|錢|怎麼|什麼時候|幾點|哪天|何時|要不要|可不可以|能不能|有沒有|保固|工期|多久/.test(text);
+  // 費用 / 預算 / 報價 / 行情: "台中 請問大約費用" has no 嗎 or 多少 but is a price question.
+  return /[?？]|嗎|多少|價|錢|費用|預算|行情|怎麼|什麼時候|幾點|哪天|何時|要不要|可不可以|能不能|有沒有|保固|工期|多久/.test(text);
 }
 
 type Decision = ReturnType<typeof decideFaqReply>;
@@ -722,6 +739,21 @@ function applyReplyRulesCore(decision: Decision, input: ReplyRulesInput): Decisi
     .filter((t): t is string => Boolean(t));
   const askedBefore = outbound.some((m) => m.direction === "OUT_AI" && renoAsks.some((t) => sameWords(m.text, t)));
   const showerDoorThread = isShowerDoorThread(inbound);
+  // Photos (and maybe a spec: "一字", "10mm清玻強化") but no word on where:
+  // the owner's first reply to those was "請問是在台中嗎" (林靖程, 11/18).
+  // Ask the area once; the answer then goes to him (preReplyRule).
+  if (
+    decision.kind === "handoff" &&
+    askArea &&
+    inbound.some((t) => isMediaPlaceholder(t)) &&
+    !inbound.some((t) => mentionsPlace(t, kb)) &&
+    ![askArea, siteAskArea].some((t) => t && outbound.some((m) => sameWords(m.text, t))) &&
+    !wantsCallback(input.question, kb) &&
+    !isBookingThread([...input.earlier, { direction: "IN", text: input.question }], kb) &&
+    !isBuilderRequest(inbound)
+  ) {
+    return { kind: "answered", text: askArea };
+  }
   if (
     decision.kind === "handoff" &&
     askArea &&
@@ -803,8 +835,9 @@ function asksForPhotos(text: string): boolean {
  * payment terms and bookings stay with the owner.
  */
 export function isRenovationPriceQuestion(text: string, earlierInbound: string[] = []): boolean {
-  const t = text.replace(/\s/g, "");
-  const work = /整修|翻新|乾濕分離|浴缸|防水|馬桶|臉盆|浴櫃|鏡櫃|設備|磁磚|地磚|整間|管線|漏水/;
+  // "大約費用" is a price question; the 約 below is for "約時間".
+  const t = text.replace(/\s/g, "").replace(/大約|約略|約莫/g, "大概");
+  const work = /整修|翻新|翻修|乾濕分離|浴缸|防水|馬桶|臉盆|浴櫃|鏡櫃|設備|磁磚|地磚|整間|管線|漏水/;
   const shower = /拉門|淋浴門|隔屏|玻璃門/;
   const price = /多少|價|預算|費用|報價|錢|行情|範圍/;
   if (!price.test(t)) return false;
@@ -821,9 +854,9 @@ export function isBareRenovationAnswer(text: string): boolean {
   // "淋浴門", "想做拉門" count too (seen live: the model asked "想了解哪方面"
   // and the customer answered with a wall type, which went to the owner).
   return (
-    /整|翻新|重做|裝修|拉門|淋浴門|玻璃門|隔屏|乾濕分離/.test(bare) &&
+    /整|翻新|翻修|重做|裝修|拉門|淋浴門|玻璃門|隔屏|乾濕分離/.test(bare) &&
     [...bare].length <= 12 &&
-    /^(浴室)?(想|要)?(做|裝|換)?(淋浴拉門|淋浴門|拉門|玻璃門|隔屏|乾濕分離|整間|整個|整套|全部)?(浴室)?(整修|翻新|重做|裝修|重新裝修)?(的|喔|唷|啊|呀)?$/.test(bare)
+    /^(浴室)?(想|要)?(做|裝|換)?(淋浴拉門|淋浴門|拉門|玻璃門|隔屏|乾濕分離|整間|整個|整套|全部)?(浴室)?(整修|翻新|翻修|重做|裝修|重新裝修)?(的|喔|唷|啊|呀)?$/.test(bare)
   );
 }
 
@@ -884,7 +917,7 @@ function sameTemplate(text: string, template: string): boolean {
  */
 export function isStylePriceThread(inbound: string[]): boolean {
   const price = /多少|價|預算|費用|報價|錢|行情/;
-  const work = /整修|翻新|乾濕分離|浴缸|防水|馬桶|臉盆|浴櫃|鏡櫃|設備|磁磚|地磚|整間|管線|漏水/;
+  const work = /整修|翻新|翻修|乾濕分離|浴缸|防水|馬桶|臉盆|浴櫃|鏡櫃|設備|磁磚|地磚|整間|管線|漏水/;
   return inbound.some((t) => price.test(t)) && !inbound.some((t) => work.test(t));
 }
 
@@ -953,6 +986,12 @@ async function isMetaAutomationEcho(instagramId: string, text: string): Promise<
   return (await classifyMetaEcho(instagramId, text)) === "greeting";
 }
 
+/** An automated echo that actually says something (not a bare card, photo or sticker). */
+export function isAutomatedAnswerText(text: string | null | undefined): boolean {
+  const t = (text ?? "").trim();
+  return t.length > 0 && t !== "[附件]";
+}
+
 /**
  * An automated message (Meta's Page FAQ answering a button tap) right after
  * the customer's message. Meta's ad greetings are not answers: they arrive
@@ -964,7 +1003,12 @@ export async function noteAutomatedAnswer(input: {
   messageText: string;
 }): Promise<void> {
   if (await isMetaAutomationEcho(input.instagramAccountId, input.messageText)) return;
-  await rememberAutomatedAnswer(input.instagramAccountId, input.recipientId, input.messageText || "[附件]");
+  // A card or attachment with no text answers nothing we can read. Seen on
+  // Instagram (11/18): Meta sent a template card one second after "台中
+  // 請問大約費用", and the bot, taking the question as answered, left the
+  // customer with no reply. Only an automated reply with text counts.
+  if (!isAutomatedAnswerText(input.messageText)) return;
+  await rememberAutomatedAnswer(input.instagramAccountId, input.recipientId, input.messageText);
 }
 
 /**

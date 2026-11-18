@@ -666,8 +666,12 @@ describe("renovation thread: area, then photos, before the owner", () => {
   it("hands off once the photo request was sent, or a photo came", () => {
     const asked = [...start, { direction: "IN", text: "台中大里" }, { direction: "OUT_AI", text: "台中大里可以～" + nl + "可以先傳幾張現場照片" }];
     expect(applyReplyRules(handoff, { question: "直接請師傅來", earlier: asked, settings })).toEqual(handoff);
-    const photo = [...start, { direction: "IN", text: "(客人傳了照片)" }];
+    // A photo with the area known goes to the owner; with no area yet the
+    // bot asks where first (owner's call, 11/18).
+    const photo = [...start, { direction: "IN", text: "台中大里" }, { direction: "IN", text: "(客人傳了照片)" }];
     expect(applyReplyRules(handoff, { question: q, earlier: photo, settings })).toEqual(handoff);
+    const photoNoArea = [...start, { direction: "IN", text: "(客人傳了照片)" }];
+    expect(applyReplyRules(handoff, { question: q, earlier: photoNoArea, settings })).toEqual({ kind: "answered", text: askArea });
   });
 
   it("leaves callbacks, remote towns, the north and other threads alone", () => {
@@ -734,7 +738,7 @@ describe("shower door: a site question asks the area, then photos, before the ow
     const builder = "現在建造下來，預計開工中，想了解150 cm強化安全玻璃淋浴拉門費用預計會有四間";
     expect(applyReplyRules(handoff, { question: builder, earlier: [], settings })).toEqual(handoff);
     expect(applyReplyRules(handoff, { question: "拉門 想約師傅來量", earlier: [], settings })).toEqual(handoff);
-    expect(applyReplyRules(handoff, { question: "(客人傳了照片)", earlier: [{ direction: "IN", text: "淋浴門 牆是鋼板" }], settings })).toEqual(handoff);
+    expect(applyReplyRules(handoff, { question: "(客人傳了照片)", earlier: [{ direction: "IN", text: "台中 淋浴門 牆是鋼板" }], settings })).toEqual(handoff);
   });
 });
 
