@@ -578,7 +578,30 @@ type Decision = ReturnType<typeof decideFaqReply>;
  *   skipped it often; the photo request lines are swapped for the question.
  */
 export function applyReplyRules(decision: Decision, input: ReplyRulesInput): Decision {
-  return dropKnownAreaQuestion(applyReplyRulesCore(decision, input), input);
+  return dropRepeatedLines(dropKnownAreaQuestion(applyReplyRulesCore(decision, input), input), input);
+}
+
+/**
+ * Lines the bot said in its previous message are not said again: after
+ * [固定回覆:整修報價] ("整修的部分要看現場範圍 / 師傅免費到府丈量討論後才能
+ * 報價唷 / 請問是在哪個縣市…"), the version for a known area repeated the
+ * first two lines word for word (owner, 11/18: "一樣的話不要一直重複").
+ * Only the new part goes out. Short nods ("好的~") stay, and a reply with
+ * nothing new left is sent whole (the repeat rule above already decided).
+ */
+function dropRepeatedLines(decision: Decision, input: ReplyRulesInput): Decision {
+  if (decision.kind !== "answered") return decision;
+  const last = [...input.earlier].reverse().find((m) => m.direction !== "IN");
+  if (!last || last.direction !== "OUT_AI") return decision;
+  const strip = (t: string) => t.replace(/[\s\p{P}\p{S}]/gu, "");
+  const said = new Set(last.text.split("\n").map(strip).filter((t) => [...t].length >= 6));
+  if (said.size === 0) return decision;
+  const kept = decision.text.split("\n").filter((line) => !said.has(strip(line)));
+  while (kept.length && !kept[0].trim()) kept.shift();
+  while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+  const text = kept.join("\n").replace(/\n{3,}/g, "\n\n");
+  if (text === decision.text || !kept.some((line) => line.trim() && !isAcknowledgement(line))) return decision;
+  return { kind: "answered", text };
 }
 
 type ReplyRulesInput = {
