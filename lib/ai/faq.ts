@@ -407,6 +407,15 @@ export function isMediaPlaceholder(text: string): boolean {
 }
 
 /**
+ * A photo (or other attachment) among these messages. Messages that arrive
+ * together are joined line by line (the ad button 傳浴室照片給師傅看看, then
+ * the photo), so each line is checked, not only whole messages.
+ */
+export function sentPhoto(texts: string[]): boolean {
+  return texts.some((t) => t.split("\n").some((line) => isMediaPlaceholder(line)));
+}
+
+/**
  * What is decided before the model is asked. Shared with the simulation so
  * it runs the same bot as production.
  * - a message naming only unserved places → [固定回覆:沒服務], once
@@ -449,7 +458,7 @@ export function preReplyRule(
       return { kind: "result", result: fixedReplyResult("北部留電話", "rule:north-phone") };
     }
     const askPhotos = fixedAll.get("北部先傳照片");
-    const photoSent = inboundAll.some((t) => isMediaPlaceholder(t));
+    const photoSent = sentPhoto(inboundAll);
     if (
       askPhotos &&
       !photoSent &&
@@ -477,14 +486,14 @@ export function preReplyRule(
   if (!lastOut && fixedAll.get("整修問地區") && fixedAll.get("整修請傳照片") && isBareRenovationAnswer(question)) {
     return { kind: "result", result: fixedReplyResult("整修問地區", "rule:reno-start") };
   }
-  if (lastAi && !asksSomething(question) && !isMediaPlaceholder(question) && fixedAll.get("整修請傳照片")) {
+  if (lastAi && !asksSomething(question) && !sentPhoto([question]) && fixedAll.get("整修請傳照片")) {
     const afterArea = askedArea.some((t) => sameWords(lastAi, t));
     const afterItems = askedItems ? sameWords(lastAi, askedItems) : false;
     if ((afterArea || afterItems) && mentionsPlace(question, knowledgeBase)) {
       const inboundBefore = earlier.filter((m) => m.direction === "IN").map((m) => m.text);
       // Photos already came, and now the area: the owner has what he asks
       // for first (林靖程, 11/18), so the thread is his. No second photo request.
-      if (inboundBefore.some((t) => isMediaPlaceholder(t))) {
+      if (sentPhoto(inboundBefore)) {
         return { kind: "result", result: handoffResult("rule:area-after-photo") };
       }
       // A price question about a style ("這種的大概多少錢"), not renovation
@@ -578,7 +587,45 @@ type Decision = ReturnType<typeof decideFaqReply>;
  *   skipped it often; the photo request lines are swapped for the question.
  */
 export function applyReplyRules(decision: Decision, input: ReplyRulesInput): Decision {
-  return dropRepeatedLines(dropKnownAreaQuestion(applyReplyRulesCore(decision, input), input), input);
+  const core = applyReplyRulesCore(decision, input);
+  return dropRepeatedLines(dropKnownAreaQuestion(dropPhotoRequestAfterPhoto(core, input), input), input);
+}
+
+const ASKS_PHOTO = /(傳|拍|提供|補).{0,10}(照片|相片|圖片)|照片.{0,4}給師傅/;
+
+/**
+ * The person already sent photos, and the reply asks for photos again.
+ * Seen live four times in November (林國, Yen YI Liu: the button 傳浴室照片
+ * 給師傅看看 and the photo arrived together, and the bot answered the button
+ * with [固定回覆:線上評估]; one customer was annoyed). Photo lines are
+ * dropped; what is left goes out if it says something, else the area is
+ * asked when unknown, else the owner takes over.
+ */
+function dropPhotoRequestAfterPhoto(decision: Decision, input: ReplyRulesInput): Decision {
+  if (decision.kind !== "answered") return decision;
+  const inbound = [...input.earlier.filter((m) => m.direction === "IN").map((m) => m.text), input.question];
+  if (!sentPhoto(inbound)) return decision;
+  const lines = decision.text.split("\n");
+  if (!lines.some((line) => ASKS_PHOTO.test(line))) return decision;
+  const kb = input.settings.knowledgeBase;
+  const fixed = knowledgeBaseFixedReplies(kb);
+  const handoff: Decision = { kind: "handoff", text: input.settings.handoffMessage.trim() || DEFAULT_HANDOFF_MESSAGE };
+  // The photo-request template as a whole ("台中可以～ … 可以先傳幾張現場照片 …").
+  const askPhotos = fixed.get("整修請傳照片");
+  if (askPhotos && sameTemplate(decision.text, askPhotos)) return handoff;
+
+  const kept = lines
+    .filter((line) => !ASKS_PHOTO.test(line))
+    .map((line) => line.replace(/^(另外|還有|也)(請問)?/, "請問").replace(/^請問請問/, "請問"));
+  while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+  if (kept.some((line) => line.trim() && !isAcknowledgement(line))) {
+    return { kind: "answered", text: kept.join("\n") };
+  }
+  const areaKnown = inbound.some((t) => mentionsPlace(t, kb));
+  const askArea = fixed.get("整修問地區");
+  const outbound = input.earlier.filter((m) => m.direction !== "IN");
+  if (!areaKnown && askArea && !outbound.some((m) => sameWords(m.text, askArea))) return { kind: "answered", text: askArea };
+  return handoff;
 }
 
 /**
@@ -652,7 +699,7 @@ function dropKnownAreaQuestion(decision: Decision, input: ReplyRulesInput): Deci
 
   // Nothing but the area was asked. Towns the owner confirms himself go to him.
   if (isRemoteTownRequest(inbound.join(" "), kb)) return handoff;
-  if (inbound.some((t) => isMediaPlaceholder(t))) return handoff;
+  if (sentPhoto(inbound)) return handoff;
   const northPhotos = fixed.get("北部先傳照片");
   if (northPhotos && isNorthThread(inbound, kb)) return { kind: "answered", text: northPhotos };
   const askPhotos = fixed.get("整修請傳照片");
@@ -768,7 +815,7 @@ function applyReplyRulesCore(decision: Decision, input: ReplyRulesInput): Decisi
   if (
     decision.kind === "handoff" &&
     askArea &&
-    inbound.some((t) => isMediaPlaceholder(t)) &&
+    sentPhoto(inbound) &&
     !inbound.some((t) => mentionsPlace(t, kb)) &&
     ![askArea, siteAskArea].some((t) => t && outbound.some((m) => sameWords(m.text, t))) &&
     !wantsCallback(input.question, kb) &&
@@ -782,7 +829,7 @@ function applyReplyRulesCore(decision: Decision, input: ReplyRulesInput): Decisi
     askArea &&
     askPhotos &&
     (askedBefore || showerDoorThread) &&
-    !inbound.some((t) => isMediaPlaceholder(t)) &&
+    !sentPhoto(inbound) &&
     !wantsCallback(input.question, kb) &&
     !isRemoteTownRequest(inbound.join(" "), kb) &&
     !isNorthThread(inbound, kb) &&
