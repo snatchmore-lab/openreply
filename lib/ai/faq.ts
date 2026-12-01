@@ -480,6 +480,18 @@ export function preReplyRule(
   const askedArea = ["整修報價", "整修問地區", "現場評估問地區"].map((name) => fixedAll.get(name)).filter((t): t is string => Boolean(t));
   const askedItems = fixedAll.get("整修問項目");
   const lastAi = lastOut?.direction === "OUT_AI" ? lastOut.text : null;
+
+  // Renovation, before the owner: the building (大樓/透天, floor, lift,
+  // protection the building asks for). The owner asked this himself in every
+  // renovation thread before quoting (11/18–12/01) and wants it asked first.
+  // Asked once, after the area and photos; the answer goes to him.
+  const askBuilding = fixedAll.get("整修問屋況");
+  if (askBuilding && lastAi && sameWords(lastAi, askBuilding) && !asksSomething(question)) {
+    return { kind: "result", result: handoffResult("rule:building-answered") };
+  }
+  if (askBuilding && sentPhoto([question]) && needsBuildingQuestion(inboundAll, earlier, knowledgeBase)) {
+    return { kind: "result", result: fixedReplyResult("整修問屋況", "rule:reno-building") };
+  }
   // Meta's ad greeting ("浴室是想做淋浴拉門還是整間整修呢?") is not stored,
   // so "整間" arrives as the first message with nothing before it. Seen
   // live: the model handed that straight to the owner. Ask the area first.
@@ -494,6 +506,9 @@ export function preReplyRule(
       // Photos already came, and now the area: the owner has what he asks
       // for first (林靖程, 11/18), so the thread is his. No second photo request.
       if (sentPhoto(inboundBefore)) {
+        if (askBuilding && needsBuildingQuestion(inboundAll, earlier, knowledgeBase)) {
+          return { kind: "result", result: fixedReplyResult("整修問屋況", "rule:reno-building") };
+        }
         return { kind: "result", result: handoffResult("rule:area-after-photo") };
       }
       // A price question about a style ("這種的大概多少錢"), not renovation
@@ -528,6 +543,34 @@ function handoffResult(model: string): FaqAi {
     model,
     usage: null,
   };
+}
+
+const RENOVATION_WORK = /整修|翻新|翻修|整間|浴缸|磁磚|地磚|壁磚|防水|壁癌|馬桶|臉盆|洗手台|浴櫃|設備|天花板|地板|漏水|乾濕分離/;
+const BUILDING_GIVEN = /透天|大樓|公寓|華廈|電梯|店面|[0-9一二三四五六七八九十]+\s*樓/;
+
+/**
+ * Ask [固定回覆:整修問屋況] now? A renovation thread (not only a shower door),
+ * the area known (not the north: there the owner calls), the building not
+ * told and not asked yet, no booking or builder (the owner books those).
+ */
+function needsBuildingQuestion(
+  inbound: string[],
+  earlier: { direction: string; text: string }[],
+  knowledgeBase: string
+): boolean {
+  const fixed = knowledgeBaseFixedReplies(knowledgeBase);
+  const askBuilding = fixed.get("整修問屋況");
+  if (!askBuilding) return false;
+  const outbound = earlier.filter((m) => m.direction !== "IN");
+  if (outbound.some((m) => sameWords(m.text, askBuilding))) return false;
+  const renoAsks = ["整修問項目", "整修問地區", "整修報價", "整修報價-已知地區"].map((n) => fixed.get(n)).filter((t): t is string => Boolean(t));
+  const renovation = inbound.some((t) => RENOVATION_WORK.test(t)) || outbound.some((m) => renoAsks.some((t) => sameWords(m.text, t)));
+  if (!renovation) return false;
+  if (inbound.some((t) => BUILDING_GIVEN.test(t))) return false;
+  if (!inbound.some((t) => mentionsPlace(t, knowledgeBase))) return false;
+  if (isNorthThread(inbound, knowledgeBase) || isRemoteTownRequest(inbound.join(" "), knowledgeBase)) return false;
+  if (isBookingThread(earlier, knowledgeBase) || isBuilderRequest(inbound)) return false;
+  return true;
 }
 
 const BOOKING_ITEMS_RESULT: FaqAi = {
@@ -588,7 +631,39 @@ type Decision = ReturnType<typeof decideFaqReply>;
  */
 export function applyReplyRules(decision: Decision, input: ReplyRulesInput): Decision {
   const core = applyReplyRulesCore(decision, input);
-  return dropRepeatedLines(dropKnownAreaQuestion(dropPhotoRequestAfterPhoto(core, input), input), input);
+  const withBuilding = askBuildingBeforeHandoff(core, input);
+  return dropRepeatedLines(dropKnownAreaQuestion(noPrices(dropPhotoRequestAfterPhoto(withBuilding, input), input), input), input);
+}
+
+/** A renovation thread about to go to the owner without the building questions: ask them first. */
+function askBuildingBeforeHandoff(decision: Decision, input: ReplyRulesInput): Decision {
+  if (decision.kind !== "handoff") return decision;
+  const kb = input.settings.knowledgeBase;
+  const askBuilding = knowledgeBaseFixedReplies(kb).get("整修問屋況");
+  if (!askBuilding) return decision;
+  const inbound = [...input.earlier.filter((m) => m.direction === "IN").map((m) => m.text), input.question];
+  if (!sentPhoto(inbound) || wantsCallback(input.question, kb)) return decision;
+  return needsBuildingQuestion(inbound, input.earlier, kb) ? { kind: "answered", text: askBuilding } : decision;
+}
+
+const MONEY = /NT\$|＄|\$\s?\d|\d[\d,]*\s*(元|塊)|\d+(\.\d+)?\s*萬|[+＋]\s*\d{3,}|\d{1,3},\d{3}/;
+
+/**
+ * No prices in any message (owner, 12/01: "價格統一都不要講"). A reply with
+ * an amount (seen: the shower-door range sent to a renovation customer)
+ * becomes the on-site quote line: [固定回覆:整修報價] for renovation work,
+ * [固定回覆:線上報價] otherwise.
+ */
+function noPrices(decision: Decision, input: ReplyRulesInput): Decision {
+  if (decision.kind !== "answered" || !MONEY.test(decision.text)) return decision;
+  const kb = input.settings.knowledgeBase;
+  const fixed = knowledgeBaseFixedReplies(kb);
+  const inbound = [...input.earlier.filter((m) => m.direction === "IN").map((m) => m.text), input.question];
+  const renovation = inbound.some((t) => RENOVATION_WORK.test(t)) && !inbound.some((t) => /拉門|淋浴門|玻璃門|隔屏/.test(t) && !RENOVATION_WORK.test(t));
+  const areaKnown = inbound.some((t) => mentionsPlace(t, kb));
+  const pick = renovation ? fixed.get(areaKnown ? "整修報價-已知地區" : "整修報價") ?? fixed.get("整修報價") : fixed.get("線上報價");
+  if (pick) return { kind: "answered", text: pick };
+  return { kind: "handoff", text: input.settings.handoffMessage.trim() || DEFAULT_HANDOFF_MESSAGE };
 }
 
 const ASKS_PHOTO = /(傳|拍|提供|補).{0,10}(照片|相片|圖片)|照片.{0,4}給師傅/;
