@@ -30,3 +30,18 @@ describe("reminder wording", () => {
     expect(reminderText({ text: "\"王小明\" 需要你回復", after: "1d" })).toBe("已經超過一天沒人回覆：\"王小明\" 需要你回復");
   });
 });
+
+describe("only the one-day reminder is scheduled (12/10)", () => {
+  it("queues one job, a day out, and skips one-hour jobs already queued", async () => {
+    const add = vi.fn().mockResolvedValue(undefined);
+    const queue = await import("@/lib/queue/client");
+    (queue.getDMQueue as unknown as ReturnType<typeof vi.fn>).mockReturnValue({ add });
+    const { scheduleLineReminder, handleLineReminder, LINE_REMIND_DAY_MS } = await import("@/lib/notify/line-reminder");
+    await scheduleLineReminder("c1", "\"王小明\" 需要你回復", handoffAt);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0][1]).toMatchObject({ after: "1d" });
+    expect(add.mock.calls[0][2]).toMatchObject({ delay: LINE_REMIND_DAY_MS });
+    await expect(handleLineReminder({ conversationId: "c1", handoffAt: handoffAt.toISOString(), text: "x" })).resolves.toBe(false);
+    await expect(handleLineReminder({ conversationId: "c1", handoffAt: handoffAt.toISOString(), text: "x", after: "1h" })).resolves.toBe(false);
+  });
+});

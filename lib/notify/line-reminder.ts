@@ -1,8 +1,13 @@
 /**
- * Later LINE alerts: one hour after a handoff, and again a day after it, if
- * the owner still has not replied (no human message since, and the thread
- * is still waiting on him). A person who sent photos and was handed over
- * otherwise waits in silence; the owner asked to hear about it after a day.
+ * A later LINE alert a day after a handoff, if the owner still has not
+ * replied (no human message since, and the thread is still waiting on him).
+ * A person who sent photos and was handed over otherwise waits in silence;
+ * the owner asked to hear about it after a day.
+ *
+ * The one-hour reminder was dropped (owner, 12/10): the LINE account's free
+ * plan allows 200 messages a month, and in December the alerts plus the
+ * one-hour reminders were heading for about 160. Jobs queued before the
+ * change are skipped when they come due.
  */
 
 import { prisma } from "@/lib/db/client";
@@ -13,10 +18,7 @@ export const LINE_REMIND_DELAY_MS = 60 * 60 * 1000;
 export const LINE_REMIND_DAY_MS = 24 * 60 * 60 * 1000;
 
 export async function scheduleLineReminder(conversationId: string, text: string, now = new Date()): Promise<void> {
-  const reminders: { after: "1h" | "1d"; delay: number }[] = [
-    { after: "1h", delay: LINE_REMIND_DELAY_MS },
-    { after: "1d", delay: LINE_REMIND_DAY_MS },
-  ];
+  const reminders: { after: "1h" | "1d"; delay: number }[] = [{ after: "1d", delay: LINE_REMIND_DAY_MS }];
   for (const { after, delay } of reminders) {
     const job: LineRemindJob = { conversationId, handoffAt: now.toISOString(), text, after };
     await getDMQueue()
@@ -48,6 +50,8 @@ export function shouldRemind(
 }
 
 export async function handleLineReminder(job: LineRemindJob): Promise<boolean> {
+  // One-hour reminders queued before they were dropped: not sent.
+  if (job.after !== "1d") return false;
   const conversation = await prisma.conversation.findUnique({
     where: { id: job.conversationId },
     select: { status: true, messages: { select: { direction: true, createdAt: true } } },
