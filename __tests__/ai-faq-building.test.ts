@@ -100,3 +100,20 @@ describe("桃園 is served, the north way", () => {
     expect(/NT\$|\$\d|\d{1,3},\d{3}|8500/.test(live)).toBe(false);
   });
 });
+
+describe("north: a phone number gets the owner's own line (12/14)", () => {
+  const northKb = kb + nl + "[固定回覆:北部收到電話] 收到" + nl + "[固定回覆:北部收到電話] 會請師傅打電話給您~";
+  const s = { handoffMessage: "轉給本人", knowledgeBase: northKb };
+  const ack = "收到" + nl + "會請師傅打電話給您~";
+
+  it("hands off with 收到 / 會請師傅打電話給您~", () => {
+    const earlier = [IN("新北永和"), IN("(客人傳了照片)"), BOT("收到照片了~")];
+    expect(applyReplyRules({ kind: "handoff", text: "轉給本人" }, { question: "0912345678 林先生", earlier, settings: s })).toEqual({ kind: "handoff", text: ack });
+    expect(applyReplyRules({ kind: "answered", text: "好的~" }, { question: "02-2345-6789", earlier, settings: s })).toEqual({ kind: "handoff", text: ack });
+  });
+
+  it("leaves other areas and messages without a number alone", () => {
+    expect(applyReplyRules({ kind: "handoff", text: "轉給本人" }, { question: "0912345678", earlier: [IN("台中西屯")], settings: s })).toEqual({ kind: "handoff", text: "轉給本人" });
+    expect(applyReplyRules({ kind: "handoff", text: "轉給本人" }, { question: "可以晚上打嗎", earlier: [IN("新北永和")], settings: s })).toEqual({ kind: "handoff", text: "轉給本人" });
+  });
+});

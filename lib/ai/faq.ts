@@ -632,7 +632,23 @@ type Decision = ReturnType<typeof decideFaqReply>;
 export function applyReplyRules(decision: Decision, input: ReplyRulesInput): Decision {
   const core = applyReplyRulesCore(decision, input);
   const withBuilding = askBuildingBeforeHandoff(core, input);
-  return dropRepeatedLines(dropKnownAreaQuestion(noPrices(dropPhotoRequestAfterPhoto(withBuilding, input), input), input), input);
+  const out = dropRepeatedLines(dropKnownAreaQuestion(noPrices(dropPhotoRequestAfterPhoto(withBuilding, input), input), input), input);
+  return northPhoneAck(out, input);
+}
+
+/**
+ * 台北 / 新北 / 桃園: the person left a phone number. It still goes to the
+ * owner (alert and all), but the words are the owner's own
+ * [固定回覆:北部收到電話] ("收到 / 會請師傅打電話給您~", 12/14) instead
+ * of the general handoff line.
+ */
+function northPhoneAck(decision: Decision, input: ReplyRulesInput): Decision {
+  const kb = input.settings.knowledgeBase;
+  const ack = knowledgeBaseFixedReplies(kb).get("北部收到電話");
+  if (!ack || !leftPhoneNumber(input.question, kb)) return decision;
+  const inbound = [...input.earlier.filter((m) => m.direction === "IN").map((m) => m.text), input.question];
+  if (!isNorthThread(inbound, kb)) return decision;
+  return { kind: "handoff", text: ack };
 }
 
 /** A renovation thread about to go to the owner without the building questions: ask them first. */
